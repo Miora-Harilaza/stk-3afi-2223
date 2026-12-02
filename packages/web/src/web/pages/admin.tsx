@@ -14,6 +14,7 @@ import {
   Plus,
   Settings,
   Users,
+  UserRoundPlus,
   Wallet,
   Pencil,
   Trash2,
@@ -25,7 +26,7 @@ import { authClient, googleAvailable } from "../lib/auth";
 import { adminData } from "../queries/choir";
 import { Logo } from "./index";
 type Data = Awaited<ReturnType<typeof client.management.snapshot>>;
-type Tab = "dashboard" | "members" | "events" | "calendar" | "in" | "out" | "messages" | "settings";
+type Tab = "dashboard" | "members" | "events" | "calendar" | "in" | "out" | "messages" | "admins" | "settings";
 type Entity = "members" | "events" | "calendar" | "transactions" | "messages";
 type Field = {
   key: string;
@@ -42,6 +43,7 @@ const sections = [
   ["in", "Miditra · Recettes", ArrowDownLeft],
   ["out", "Mivoaka · Dépenses", ArrowUpRight],
   ["messages", "Messages", Mail],
+  ["admins", "Administrateurs", UserRoundPlus],
   ["settings", "Paramètres & sauvegarde", Settings],
 ] as const;
 const fields: Record<Exclude<Entity, "messages">, Field[]> = {
@@ -82,6 +84,11 @@ const date = (s: string) =>
 function SignIn({ forbidden = false }: { forbidden?: boolean }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [creatingLocalAdmin, setCreatingLocalAdmin] = useState(false);
+  const localSetup = useQuery(
+    orpc.management.localAdminSetupAvailable.queryOptions({ enabled: import.meta.env.DEV }),
+  );
+  const canSetupLocalAdmin = localSetup.data === true;
   async function login(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -108,6 +115,42 @@ function SignIn({ forbidden = false }: { forbidden?: boolean }) {
         setError("Connexion Google indisponible. Réessayez.");
     } catch {
       setError("Connexion Google indisponible. Réessayez.");
+    } finally {
+      setPending(false);
+    }
+  }
+  async function createLocalAdmin(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    setPending(true);
+    setError("");
+    try {
+      const result = await authClient.signUp.email({
+        name: String(f.get("name")),
+        email: String(f.get("email")),
+        password: String(f.get("password")),
+      });
+      if (result.error) throw new Error(result.error.message || "Création du compte impossible.");
+      await client.management.claimLocalAdmin();
+      window.location.assign("/admin");
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Création du compte administrateur local impossible.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+  async function claimCurrentLocalAccount() {
+    setPending(true);
+    setError("");
+    try {
+      await client.management.claimLocalAdmin();
+      window.location.assign("/admin");
+    } catch {
+      setError("Impossible d’activer ce compte comme administrateur local.");
     } finally {
       setPending(false);
     }
@@ -141,11 +184,29 @@ function SignIn({ forbidden = false }: { forbidden?: boolean }) {
               : "Connectez-vous pour accéder à la gestion de la chorale."}
           </p>
           {forbidden ? (
-            <button className="button btn-dark" onClick={() => void authClient.signOut()}>
-              Se déconnecter
-            </button>
+            <>
+              {canSetupLocalAdmin && (
+                <button
+                  className="button btn-dark"
+                  disabled={pending}
+                  onClick={() => void claimCurrentLocalAccount()}
+                >
+                  {pending ? "Activation…" : "Utiliser ce compte comme premier admin local"}
+                </button>
+              )}
+              <button className="button btn-outline" onClick={() => void authClient.signOut()}>
+                Se déconnecter
+              </button>
+              {error && <p role="alert" className="status error">{error}</p>}
+            </>
           ) : (
-            <form className="form" onSubmit={login}>
+            <form className="form" onSubmit={creatingLocalAdmin ? createLocalAdmin : login}>
+              {creatingLocalAdmin && (
+                <label>
+                  Nom
+                  <input aria-label="Nom" autoComplete="name" name="name" required />
+                </label>
+              )}
               <label>
                 Adresse e-mail
                 <input
@@ -163,6 +224,7 @@ function SignIn({ forbidden = false }: { forbidden?: boolean }) {
                   autoComplete="current-password"
                   name="password"
                   type="password"
+                  minLength={12}
                   required
                 />
               </label>
@@ -172,7 +234,14 @@ function SignIn({ forbidden = false }: { forbidden?: boolean }) {
                 </p>
               )}
               <button className="button btn-dark" disabled={pending}>
-                {pending ? "Connexion…" : "Se connecter"} <ArrowRightIcon />
+                {pending
+                  ? creatingLocalAdmin
+                    ? "Création…"
+                    : "Connexion…"
+                  : creatingLocalAdmin
+                    ? "Créer le compte admin local"
+                    : "Se connecter"}{" "}
+                <ArrowRightIcon />
               </button>
               {googleAvailable && (
                 <button
@@ -182,6 +251,19 @@ function SignIn({ forbidden = false }: { forbidden?: boolean }) {
                   onClick={() => void google()}
                 >
                   Continuer avec Google
+                </button>
+              )}
+              {canSetupLocalAdmin && (
+                <button
+                  className="button btn-outline"
+                  disabled={pending}
+                  type="button"
+                  onClick={() => {
+                    setCreatingLocalAdmin((value) => !value);
+                    setError("");
+                  }}
+                >
+                  {creatingLocalAdmin ? "J’ai déjà un compte" : "Créer le premier compte local"}
                 </button>
               )}
             </form>
@@ -214,10 +296,11 @@ function Dashboard({ q }: { q: ReturnType<typeof useQuery<Data, any>> }) {
   const [feedback, setFeedback] = useState("");
   const qc = useQueryClient();
   const storage = q.data;
+  const users = useQuery(orpc.management.listUsers.queryOptions({ enabled: tab === "admins" }));
   const entity: Entity | undefined =
     tab === "in" || tab === "out"
       ? "transactions"
-      : tab === "dashboard" || tab === "settings"
+      : tab === "dashboard" || tab === "settings" || tab === "admins"
         ? undefined
         : tab;
   const navigate = (v: Tab) => {
@@ -307,6 +390,14 @@ function Dashboard({ q }: { q: ReturnType<typeof useQuery<Data, any>> }) {
       setFeedback("Sauvegarde téléchargée.");
     },
     onError: () => setFeedback("Téléchargement impossible."),
+  });
+  const promote = useMutation({
+    mutationFn: (id: string) => client.management.grantAdmin({ id }),
+    onSuccess: async () => {
+      await users.refetch();
+      setFeedback("Le compte a maintenant les droits administrateur.");
+    },
+    onError: () => setFeedback("Impossible d’accorder les droits administrateur."),
   });
   const list =
     entity && storage
@@ -452,6 +543,41 @@ function Dashboard({ q }: { q: ReturnType<typeof useQuery<Data, any>> }) {
               <Download size={17} />{" "}
               {backup.isPending ? "Export en cours…" : "Télécharger la sauvegarde"}
             </button>
+          </section>
+        )}
+        {tab === "admins" && (
+          <section className="admin-panel">
+            <h2>Comptes administrateurs</h2>
+            <p>
+              Seuls les comptes déjà créés peuvent être ajoutés. La personne doit d’abord se
+              connecter au site avec son compte pour apparaître dans cette liste.
+            </p>
+            {users.isLoading && <p>Chargement des comptes…</p>}
+            {users.isError && (
+              <p role="alert">
+                Impossible de charger les comptes. <button onClick={() => void users.refetch()}>Réessayer</button>
+              </p>
+            )}
+            {users.data?.map((account) => (
+              <article className="admin-record" key={account.id}>
+                <div>
+                  <strong>{account.name}</strong>
+                  <p>{account.email}</p>
+                </div>
+                {account.role === "admin" ? (
+                  <span className="record-badge">Administrateur</span>
+                ) : (
+                  <button
+                    className="button btn-outline"
+                    disabled={promote.isPending}
+                    onClick={() => promote.mutate(account.id)}
+                  >
+                    <UserRoundPlus size={16} /> Ajouter comme admin
+                  </button>
+                )}
+              </article>
+            ))}
+            {users.data?.length === 0 && <p>Aucun compte utilisateur trouvé.</p>}
           </section>
         )}
         {editing && entity && entity !== "messages" && (

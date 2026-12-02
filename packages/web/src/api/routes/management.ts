@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { eq, desc } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
+import { base } from "../__core/app";
+import { auth } from "../auth";
 import { admin } from "../middleware/auth";
-import { store, isNeon } from "../database/connection";
-import { calendar, events, members, messages, transactions } from "../database/schema";
+import { store, isNeon, ready } from "../database/connection";
+import { calendar, events, members, messages, transactions, user } from "../database/schema";
 const id = z.uuid();
 const short = z.string().trim().min(1).max(180);
 const note = z.string().trim().max(4000);
@@ -66,7 +68,61 @@ async function snapshot() {
   };
 }
 export const management = {
+  localAdminSetupAvailable: base.handler(async () => {
+    if (
+      process.env.NODE_ENV !== "development" ||
+      process.env.STK_PROVISION_ADMIN !== "1" ||
+      isNeon
+    )
+      return false;
+    await ready();
+    const [existingAdmin] = await store
+      .select({ id: user.id })
+      .from(user)
+      .where(eq(user.role, "admin"))
+      .limit(1);
+    return !existingAdmin;
+  }),
+  claimLocalAdmin: base.handler(async ({ context }) => {
+    if (
+      process.env.NODE_ENV !== "development" ||
+      process.env.STK_PROVISION_ADMIN !== "1" ||
+      isNeon
+    )
+      throw new ORPCError("FORBIDDEN");
+    await ready();
+    const session = await auth.api.getSession({ headers: context.headers });
+    if (!session) throw new ORPCError("UNAUTHORIZED");
+    const [existingAdmin] = await store
+      .select({ id: user.id })
+      .from(user)
+      .where(eq(user.role, "admin"))
+      .limit(1);
+    if (existingAdmin) throw new ORPCError("FORBIDDEN");
+    const [updated] = await store
+      .update(user)
+      .set({ role: "admin" })
+      .where(eq(user.id, session.user.id))
+      .returning({ id: user.id });
+    if (!updated) throw new ORPCError("NOT_FOUND");
+    return { ok: true };
+  }),
   snapshot: admin.handler(snapshot),
+  listUsers: admin.handler(async () =>
+    store
+      .select({ id: user.id, name: user.name, email: user.email, role: user.role })
+      .from(user)
+      .orderBy(user.name),
+  ),
+  grantAdmin: admin.input(z.object({ id })).handler(async ({ input }) => {
+    const [row] = await store
+      .update(user)
+      .set({ role: "admin" })
+      .where(eq(user.id, input.id))
+      .returning({ id: user.id });
+    if (!row) throw new ORPCError("NOT_FOUND");
+    return { ok: true };
+  }),
   saveMember: admin.input(member).handler(async ({ input: { id, ...data } }) => {
     if (id) {
       const [row] = await store

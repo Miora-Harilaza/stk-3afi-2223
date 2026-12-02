@@ -2,6 +2,9 @@ import type { RouterClient } from "@orpc/server";
 import { createApp } from "./__core/app";
 import { auth } from "./auth";
 import { ready } from "./database/connection";
+import { isNeon, store } from "./database/connection";
+import { eq } from "drizzle-orm";
+import { user } from "./database/schema";
 import { publicSite } from "./routes/publicSite";
 import { management } from "./routes/management";
 import { ping } from "./routes/ping";
@@ -24,8 +27,21 @@ export type AppRouterClient = RouterClient<AppRouter>;
 
 const app = createApp(router);
 app.on(["GET", "POST"], "/api/auth/*", async (c) => {
-  if (c.req.path === "/api/auth/sign-up/email") return c.notFound();
   await ready();
+  if (c.req.path === "/api/auth/sign-up/email") {
+    if (
+      process.env.NODE_ENV !== "development" ||
+      process.env.STK_PROVISION_ADMIN !== "1" ||
+      isNeon
+    )
+      return c.notFound();
+    const [existingAdmin] = await store
+      .select({ id: user.id })
+      .from(user)
+      .where(eq(user.role, "admin"))
+      .limit(1);
+    if (existingAdmin) return c.notFound();
+  }
   return auth.handler(c.req.raw);
 });
 // Rare plain-HTTP endpoints (webhooks, streaming, the Better Auth handler)
